@@ -1,0 +1,200 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  DEVELOPER
+  VIEWER
+}
+
+enum MemoryStatus {
+  ACTIVE
+  VERIFIED
+  REVIEW
+  ARCHIVED
+}
+
+enum MemoryScope {
+  WORKSPACE
+  PROJECT
+  PERSONAL
+}
+
+enum MemoryType {
+  ARCHITECTURE
+  PREFERENCE
+  CONVENTION
+  DECISION
+  RUNBOOK
+  CONTEXT
+}
+
+enum VersionChangeType {
+  CREATED
+  UPDATED
+  VERIFIED
+  ARCHIVED
+  CHUNK_ADDED
+  CHUNK_UPDATED
+  CHUNK_DELETED
+  CHUNKS_REORDERED
+}
+
+// ---------------------------------------------------------------------------
+// Users & Workspaces (Google OAuth backed)
+// ---------------------------------------------------------------------------
+
+model User {
+  id           String    @id @default(uuid())
+  email        String    @unique
+  googleId     String?   @unique @map("google_id")
+  passwordHash String?   @map("password_hash")
+  name         String
+  givenName    String?   @map("given_name")
+  familyName   String?   @map("family_name")
+  avatarUrl    String?   @map("avatar_url")
+  locale       String?
+  lastLoginAt  DateTime? @map("last_login_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  memberships WorkspaceMember[]
+  projects    Project[]
+  memories    Memory[]
+  versions    MemoryVersion[]
+
+  @@map("users")
+}
+
+model Workspace {
+  id        String   @id @default(uuid())
+  name      String
+  slug      String   @unique
+  plan      String   @default("free")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  members  WorkspaceMember[]
+  projects Project[]
+  memories Memory[]
+
+  @@map("workspaces")
+}
+
+model WorkspaceMember {
+  id          String        @id @default(uuid())
+  workspaceId String        @map("workspace_id")
+  userId      String        @map("user_id")
+  role        WorkspaceRole @default(OWNER)
+  createdAt   DateTime      @default(now()) @map("created_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId])
+  @@map("workspace_members")
+}
+
+// ---------------------------------------------------------------------------
+// Projects / Collections
+// ---------------------------------------------------------------------------
+
+model Project {
+  id          String      @id @default(uuid())
+  workspaceId String      @map("workspace_id")
+  ownerId     String      @map("owner_id")
+  name        String
+  slug        String
+  description String?
+  scope       MemoryScope @default(WORKSPACE)
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  owner     User      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  memories  Memory[]
+
+  @@unique([workspaceId, slug])
+  @@index([workspaceId])
+  @@map("projects")
+}
+
+// ---------------------------------------------------------------------------
+// Memories, Chunks & Version History (Manual management — MCP added later)
+// ---------------------------------------------------------------------------
+
+model Memory {
+  id          String       @id @default(uuid())
+  seq         Int          @unique @default(autoincrement())
+  code        String       @unique
+  workspaceId String       @map("workspace_id")
+  projectId   String       @map("project_id")
+  authorId    String       @map("author_id")
+
+  title      String
+  content    String       @default("")
+  status     MemoryStatus @default(ACTIVE)
+  scope      MemoryScope  @default(PROJECT)
+  type       MemoryType   @default(CONTEXT)
+  tags       String[]     @default([])
+  pinned     Boolean      @default(false)
+  tokenCount Int          @default(0) @map("token_count")
+  expiresAt  DateTime?    @map("expires_at")
+  createdAt  DateTime     @default(now()) @map("created_at")
+  updatedAt  DateTime     @updatedAt @map("updated_at")
+
+  workspace Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  project   Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  author    User            @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  chunks    MemoryChunk[]
+  versions  MemoryVersion[]
+
+  @@index([workspaceId, status])
+  @@index([projectId])
+  @@index([authorId])
+  @@map("memories")
+}
+
+model MemoryChunk {
+  id         String   @id @default(uuid())
+  memoryId   String   @map("memory_id")
+  orderIndex Int      @default(0) @map("order_index")
+  heading    String?
+  content    String
+  tokenCount Int      @default(0) @map("token_count")
+  metadata   Json?
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  memory Memory @relation(fields: [memoryId], references: [id], onDelete: Cascade)
+
+  @@index([memoryId, orderIndex])
+  @@map("memory_chunks")
+}
+
+model MemoryVersion {
+  id         String            @id @default(uuid())
+  memoryId   String            @map("memory_id")
+  authorId   String            @map("author_id")
+  summary    String
+  changeType VersionChangeType @map("change_type")
+  snapshot   Json?
+  createdAt  DateTime          @default(now()) @map("created_at")
+
+  memory Memory @relation(fields: [memoryId], references: [id], onDelete: Cascade)
+  author User   @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([memoryId, createdAt])
+  @@map("memory_versions")
+}
