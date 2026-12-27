@@ -64,6 +64,17 @@ export interface ProjectItem {
   };
 }
 
+export interface ChunkSection {
+  id: string;
+  chunkId: string;
+  orderIndex: number;
+  subheading: string;
+  content: string;
+  tokenCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface MemoryChunk {
   id: string;
   memoryId: string;
@@ -72,8 +83,24 @@ export interface MemoryChunk {
   content: string;
   tokenCount: number;
   metadata?: Record<string, unknown> | null;
+  sections?: ChunkSection[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ApiKeyItem {
+  id: string;
+  name: string;
+  prefix: string;
+  projectId: string | null;
+  lastUsedAt: string | null;
+  createdAt: string;
+  project?: {
+    id: string;
+    name: string;
+    slug: string;
+  } | null;
+  fullKey?: string;
 }
 
 export interface MemoryVersion {

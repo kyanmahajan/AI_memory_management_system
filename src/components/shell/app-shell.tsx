@@ -74,10 +74,15 @@ const NAV_GROUPS: { heading: string; items: NavItem[] }[] = [
     ],
   },
   {
+    heading: "MCP & Access",
+    items: [
+      { href: "/integrations", label: "MCP Server", icon: PlugsConnected },
+      { href: "/api-keys", label: "API Keys", icon: Key },
+    ],
+  },
+  {
     heading: "Coming Soon",
     items: [
-      { href: "/integrations", label: "AI & MCP", icon: PlugsConnected },
-      { href: "/api-keys", label: "API Keys", icon: Key },
       { href: "/webhooks", label: "Webhooks", icon: WebhooksLogo },
     ],
   },

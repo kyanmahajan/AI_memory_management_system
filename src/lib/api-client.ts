@@ -1,6 +1,7 @@
 "use client";
 
 import type {
+  ApiKeyItem,
   AuthUser,
   MemoryChunk,
   MemoryItem,
@@ -198,5 +199,24 @@ export const memlayerApi = {
       method: "PUT",
       body: JSON.stringify({ chunkIds }),
     });
+  },
+
+  // --- API Keys (for MCP auth) ---
+  async listApiKeys(): Promise<ApiKeyItem[]> {
+    return request("/api-keys");
+  },
+
+  async createApiKey(input: {
+    name: string;
+    projectId?: string;
+  }): Promise<ApiKeyItem> {
+    return request("/api-keys", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  async revokeApiKey(id: string): Promise<{ ok: boolean; id: string }> {
+    return request(`/api-keys/${id}`, { method: "DELETE" });
   },
 };

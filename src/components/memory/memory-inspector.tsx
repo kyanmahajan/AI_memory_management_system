@@ -491,10 +491,33 @@ export function MemoryInspectorContent({
                           </button>
                         </div>
                       </div>
-                      <p className="mt-1.5 whitespace-pre-wrap text-[12px] leading-[1.55] text-[var(--text-secondary)]">
-                        {chunk.content}
-                      </p>
+                      {chunk.sections && chunk.sections.length > 0 ? (
+                        <div className="mt-2 space-y-2 border-l border-[var(--border-default)] pl-2.5">
+                          {chunk.sections.map((sec) => (
+                            <div key={sec.id} className="space-y-0.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11.5px] font-semibold text-[var(--brand-text)]">
+                                  {sec.subheading}
+                                </span>
+                                <span className="font-mono text-[10px] tabular-nums text-[var(--text-tertiary)]">
+                                  {sec.tokenCount} tok
+                                </span>
+                              </div>
+                              <p className="whitespace-pre-wrap text-[12px] leading-[1.55] text-[var(--text-secondary)]">
+                                {sec.content}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="mt-1.5 whitespace-pre-wrap text-[12px] leading-[1.55] text-[var(--text-secondary)]">
+                          {chunk.content}
+                        </p>
+                      )}
                       <div className="mt-2 font-mono text-[10.5px] tabular-nums text-[var(--text-tertiary)]">
+                        {chunk.sections?.length
+                          ? `${chunk.sections.length} subheading${chunk.sections.length === 1 ? "" : "s"} · `
+                          : ""}
                         {chunk.tokenCount} tokens
                       </div>
                     </>

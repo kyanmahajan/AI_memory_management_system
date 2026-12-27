@@ -146,7 +146,10 @@ export class MemoriesService {
       include: {
         project: { select: { id: true, name: true, slug: true } },
         author: { select: { id: true, name: true, email: true, avatarUrl: true } },
-        chunks: { orderBy: { orderIndex: 'asc' } },
+        chunks: {
+          orderBy: { orderIndex: 'asc' },
+          include: { sections: { orderBy: { orderIndex: 'asc' } } },
+        },
         versions: {
           orderBy: { createdAt: 'desc' },
           take: 25,
@@ -222,7 +225,10 @@ export class MemoriesService {
         data: { code: finalCode },
         include: {
           project: { select: { id: true, name: true, slug: true } },
-          chunks: { orderBy: { orderIndex: 'asc' } },
+          chunks: {
+          orderBy: { orderIndex: 'asc' },
+          include: { sections: { orderBy: { orderIndex: 'asc' } } },
+        },
           _count: { select: { chunks: true, versions: true } },
         },
       });
@@ -282,7 +288,10 @@ export class MemoriesService {
         where: { id: memoryId },
         include: {
           project: { select: { id: true, name: true, slug: true } },
-          chunks: { orderBy: { orderIndex: 'asc' } },
+          chunks: {
+          orderBy: { orderIndex: 'asc' },
+          include: { sections: { orderBy: { orderIndex: 'asc' } } },
+        },
           _count: { select: { chunks: true, versions: true } },
         },
       });
@@ -303,6 +312,7 @@ export class MemoriesService {
     await this.assertMemoryAccess(userId, memoryId);
     return this.prisma.memoryChunk.findMany({
       where: { memoryId },
+      include: { sections: { orderBy: { orderIndex: 'asc' } } },
       orderBy: { orderIndex: 'asc' },
     });
   }

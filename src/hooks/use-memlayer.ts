@@ -208,3 +208,32 @@ export function useReorderChunks() {
     },
   });
 }
+
+export function useApiKeys(enabled = true) {
+  return useQuery({
+    queryKey: ["api-keys"],
+    queryFn: () => memlayerApi.listApiKeys(),
+    enabled,
+  });
+}
+
+export function useCreateApiKey() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { name: string; projectId?: string }) =>
+      memlayerApi.createApiKey(input),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["api-keys"] });
+    },
+  });
+}
+
+export function useRevokeApiKey() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => memlayerApi.revokeApiKey(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["api-keys"] });
+    },
+  });
+}
