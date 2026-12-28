@@ -10,6 +10,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { Request, Response } from 'express';
 import { z } from 'zod';
 import { ApiKeysService, McpAuthContext } from '../api-keys/api-keys.service';
+import { getPublicBaseUrl } from '../oauth/oauth.service';
 import { McpService } from './mcp.service';
 
 @Controller('mcp')
@@ -186,6 +187,11 @@ export class McpController {
         req.headers.authorization,
       );
     } catch (err) {
+      const baseUrl = getPublicBaseUrl(req);
+      res.setHeader(
+        'WWW-Authenticate',
+        `Bearer realm="memlayer-mcp", resource_metadata="${baseUrl}/.well-known/oauth-protected-resource/v1/mcp", scope="mcp:tools"`,
+      );
       const msg =
         err instanceof UnauthorizedException
           ? err.message

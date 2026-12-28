@@ -223,6 +223,42 @@ model ApiKey {
   @@map("api_keys")
 }
 
+// ---------------------------------------------------------------------------
+// OAuth 2.1 + PKCE + Dynamic Client Registration (for ChatGPT / Claude.ai MCP)
+// ---------------------------------------------------------------------------
+
+model OAuthClient {
+  id                        String   @id @default(uuid())
+  clientId                  String   @unique @map("client_id")
+  clientName                String   @default("MCP Client") @map("client_name")
+  redirectUris              String[] @map("redirect_uris")
+  grantTypes                String[] @default(["authorization_code", "refresh_token"]) @map("grant_types")
+  responseTypes             String[] @default(["code"]) @map("response_types")
+  tokenEndpointAuthMethod   String   @default("none") @map("token_endpoint_auth_method")
+  createdAt                 DateTime @default(now()) @map("created_at")
+
+  @@map("oauth_clients")
+}
+
+model OAuthAuthCode {
+  id                  String    @id @default(uuid())
+  codeHash            String    @unique @map("code_hash")
+  clientId            String    @map("client_id")
+  userId              String    @map("user_id")
+  workspaceId         String    @map("workspace_id")
+  redirectUri         String    @map("redirect_uri")
+  codeChallenge       String    @map("code_challenge")
+  codeChallengeMethod String    @default("S256") @map("code_challenge_method")
+  scope               String    @default("mcp:tools")
+  resource            String?
+  expiresAt           DateTime  @map("expires_at")
+  usedAt              DateTime? @map("used_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+
+  @@index([clientId])
+  @@map("oauth_auth_codes")
+}
+
 model MemoryVersion {
   id         String            @id @default(uuid())
   memoryId   String            @map("memory_id")
