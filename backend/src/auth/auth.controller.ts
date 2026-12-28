@@ -105,11 +105,8 @@ export class AuthController {
   @Post('logout')
   @HttpCode(HttpStatus.OK)
   logout(@Res() res: Response) {
-    res.clearCookie(this.authService.getCookieName(), {
-      httpOnly: true,
-      sameSite: 'lax',
-      path: '/',
-    });
+    const { maxAge: _maxAge, ...clearOpts } = this.authService.getCookieOptions();
+    res.clearCookie(this.authService.getCookieName(), clearOpts);
     return res.status(HttpStatus.OK).json({ ok: true });
   }
 }
