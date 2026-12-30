@@ -1,6 +1,7 @@
 import {
   All,
   Controller,
+  Get,
   Req,
   Res,
   UnauthorizedException,
@@ -11,6 +12,10 @@ import { Request, Response } from 'express';
 import { z } from 'zod';
 import { ApiKeysService, McpAuthContext } from '../api-keys/api-keys.service';
 import { getPublicBaseUrl } from '../oauth/oauth.service';
+import {
+  buildMemlayerPromptForProject,
+  MEMLAYER_SYSTEM_PROMPT,
+} from './mcp-prompt';
 import { McpService } from './mcp.service';
 
 @Controller('mcp')
@@ -21,10 +26,45 @@ export class McpController {
   ) {}
 
   private buildServer(auth: McpAuthContext): McpServer {
-    const server = new McpServer({
-      name: 'memlayer-mcp',
-      version: '1.0.0',
-    });
+    const server = new McpServer(
+      {
+        name: 'memlayer-mcp',
+        version: '1.0.0',
+      },
+      {
+        instructions: MEMLAYER_SYSTEM_PROMPT,
+      },
+    );
+
+    // -----------------------------------------------------------------------
+    // Prompt: memlayer_workflow (system prompt explaining the full flow)
+    // -----------------------------------------------------------------------
+    server.registerPrompt(
+      'memlayer_workflow',
+      {
+        title: 'MemLayer Context Workflow',
+        description:
+          'System prompt explaining the Project -> Chunks -> Subheadings -> Content flow for push_context and get_context.',
+        argsSchema: {
+          project: z
+            .string()
+            .optional()
+            .describe('Optional project label to include in the prompt.'),
+        },
+      },
+      async (args) => ({
+        description: 'MemLayer Project -> Chunks -> Subheadings -> Content workflow instructions',
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: buildMemlayerPromptForProject(args?.project),
+            },
+          },
+        ],
+      }),
+    );
 
     // -----------------------------------------------------------------------
     // Tool 1: push_context
@@ -34,47 +74,56 @@ export class McpController {
       {
         title: 'Push Project Context',
         description:
-          'Save project knowledge into MemLayer as structured Chunk (heading) -> Subheading -> Paragraph memory. ' +
-          'Workflow: call with action="preview" first to see all previous chunk headings and their subheadings so you can decide ' +
-          'whether to merge into an existing chunk (action="merge_chunk" with targetChunkId) or create a new chunk (action="new_chunk" with heading). ' +
-          'Every push also returns the updated list of all chunk headings in the project.',
+          'Save project knowledge directly under Project -> Chunks -> Subheadings -> Content (no memories layer). ' +
+          'Workflow: (1) Always call with action="preview" first to retrieve metadata of all existing chunks in the registered project. ' +
+          '(2) Decide whether to fit the new information into an existing chunk (action="merge_chunk" with targetChunkId) or create a new chunk (action="new_chunk" with heading). ' +
+          '(3) Provide descriptive subheading(s) and write the text content.',
         inputSchema: {
           project: z
             .string()
             .optional()
-            .describe('Project slug or UUID. Optional if your API key is scoped to a project.'),
+            .describe('Optional only for unbound tokens. Tokens registered to a project at auth time are strictly locked to that project.'),
           action: z
             .enum(['preview', 'new_chunk', 'merge_chunk'])
             .default('preview')
             .describe(
-              '"preview" returns existing chunk headings without saving; "new_chunk" creates a new chunk; "merge_chunk" appends/updates inside targetChunkId.',
+              '"preview" returns metadata of all chunks in this project without saving; "new_chunk" creates a new chunk; "merge_chunk" adds/updates descriptive subheading(s) inside targetChunkId.',
             ),
           heading: z
             .string()
             .optional()
-            .describe('Chunk heading / commit message (required for action="new_chunk").'),
+            .describe('Descriptive chunk heading (required for action="new_chunk").'),
+          description: z
+            .string()
+            .optional()
+            .describe('Optional short chunk metadata summary to help future routing.'),
           subheading: z
             .string()
             .optional()
             .describe(
-              'Optional subheading inside the chunk. Markdown ## / ### headings inside content are also parsed automatically.',
+              'Descriptive subheading inside the chunk. Markdown ## / ### headings inside content are also parsed automatically.',
             ),
           content: z
             .string()
             .optional()
-            .describe('Paragraph content to store (required for new_chunk / merge_chunk).'),
+            .describe('Text content to store under the subheading (required unless sections is provided).'),
+          sections: z
+            .array(
+              z.object({
+                subheading: z.string().describe('Descriptive subheading name.'),
+                content: z.string().describe('Text content for this subheading.'),
+              }),
+            )
+            .optional()
+            .describe('Optional list of multiple descriptive subheading + content pairs to write in one call.'),
           targetChunkId: z
             .string()
             .optional()
-            .describe('Existing chunkId to merge into (required for action="merge_chunk").'),
+            .describe('Existing chunkId to fit into (required for action="merge_chunk").'),
           replaceSection: z
             .boolean()
             .optional()
-            .describe('If true during merge_chunk and the subheading exists, replace its content instead of appending.'),
-          tags: z
-            .array(z.string())
-            .optional()
-            .describe('Optional tags for the project memory container.'),
+            .describe('If true during merge_chunk and the subheading already exists, replace its content instead of appending.'),
         },
       },
       async (args) => {
@@ -98,26 +147,26 @@ export class McpController {
     );
 
     // -----------------------------------------------------------------------
-    // Tool 2: get_context (3-level drill-down, zero embeddings)
+    // Tool 2: get_context (no args -> chunk metadata -> subheadings -> content)
     // -----------------------------------------------------------------------
     server.registerTool(
       'get_context',
       {
-        title: 'Get Project Context (Hierarchical)',
+        title: 'Get Project Context',
         description:
-          'Retrieve project memory with zero embeddings using 3-level progressive drill-down: ' +
-          '(1) Call with NO chunkId to list all chunk headings and subheading titles cheaply. ' +
-          '(2) Call with chunkId (or chunkHeading) to list ONLY the subheadings inside that chunk. ' +
-          '(3) Call with chunkId + sectionId (or subheading) to read ONLY the exact paragraph(s) you need.',
+          'Retrieve project context strictly from the registered project using 3-step progressive drill-down: ' +
+          '(1) Call with NO arguments first to get metadata of all chunks. ' +
+          '(2) Call with chunkId (or chunkHeading) to list the subheadings of that specific chunk. ' +
+          '(3) Call with chunkId + sectionIds/subheadings (supports multiple subheadings at once) or sectionId/subheading to return the exact text content.',
         inputSchema: {
           project: z
             .string()
             .optional()
-            .describe('Project slug or UUID. Optional if your API key is scoped to a project.'),
+            .describe('Optional only for unbound tokens. Tokens registered to a project at auth time are strictly locked to that project.'),
           chunkId: z
             .string()
             .optional()
-            .describe('Target chunkId returned from level 1.'),
+            .describe('Target chunkId returned from step 1.'),
           chunkHeading: z
             .string()
             .optional()
@@ -125,15 +174,23 @@ export class McpController {
           sectionId: z
             .string()
             .optional()
-            .describe('Specific sectionId returned from level 2 to read its exact content.'),
+            .describe('Single sectionId returned from step 2.'),
+          sectionIds: z
+            .array(z.string())
+            .optional()
+            .describe('Multiple sectionIds returned from step 2 to fetch together.'),
           subheading: z
             .string()
             .optional()
-            .describe('Partial case-insensitive subheading name to read its exact content.'),
+            .describe('Single partial case-insensitive subheading name.'),
+          subheadings: z
+            .array(z.string())
+            .optional()
+            .describe('Multiple partial case-insensitive subheading names to fetch together.'),
           includeAllSections: z
             .boolean()
             .optional()
-            .describe('Set true only if you genuinely need every section inside the chosen chunk.'),
+            .describe('Set true only if you need every subheading inside the chosen chunk.'),
         },
       },
       async (args) => {
@@ -160,6 +217,17 @@ export class McpController {
   }
 
   /**
+   * Plain-text system prompt endpoint: GET /v1/mcp/system-prompt
+   * Handy for pasting directly into custom GPTs, Claude Projects, or agent configs.
+   */
+  @Get('system-prompt')
+  getSystemPrompt(@Res() res: Response) {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    return res.status(200).send(MEMLAYER_SYSTEM_PROMPT);
+  }
+
+  /**
    * Stateless Streamable HTTP MCP endpoint: POST /v1/mcp
    * Compatible with Claude Code, Claude Desktop (via mcp-remote / HTTP), Cursor, Gemini CLI, etc.
    */
@@ -172,7 +240,10 @@ export class McpController {
         transport: 'streamable-http',
         mode: 'stateless',
         endpoint: '/v1/mcp',
+        systemPromptEndpoint: '/v1/mcp/system-prompt',
+        prompts: ['memlayer_workflow'],
         tools: ['push_context', 'get_context'],
+        instructions: MEMLAYER_SYSTEM_PROMPT,
         auth: 'Authorization: Bearer ml_live_sk_...',
       });
     }

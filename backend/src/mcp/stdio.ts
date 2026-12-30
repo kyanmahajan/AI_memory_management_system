@@ -5,6 +5,10 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { AppModule } from '../app.module';
 import { ApiKeysService } from '../api-keys/api-keys.service';
+import {
+  buildMemlayerPromptForProject,
+  MEMLAYER_SYSTEM_PROMPT,
+} from './mcp-prompt';
 import { McpService } from './mcp.service';
 
 // Ensure backend/.env (DATABASE_URL, JWT_SECRET) loads regardless of caller cwd
@@ -30,26 +34,63 @@ async function bootstrap() {
 
   const auth = await apiKeysService.resolveAuthHeader(`Bearer ${apiKey}`);
 
-  const server = new McpServer({
-    name: 'memlayer-mcp',
-    version: '1.0.0',
-  });
+  const server = new McpServer(
+    {
+      name: 'memlayer-mcp',
+      version: '1.0.0',
+    },
+    {
+      instructions: MEMLAYER_SYSTEM_PROMPT,
+    },
+  );
+
+  server.registerPrompt(
+    'memlayer_workflow',
+    {
+      title: 'MemLayer Context Workflow',
+      description:
+        'System prompt explaining the Project -> Chunks -> Subheadings -> Content flow for push_context and get_context.',
+      argsSchema: {
+        project: z.string().optional(),
+      },
+    },
+    async (args) => ({
+      description: 'MemLayer Project -> Chunks -> Subheadings -> Content workflow instructions',
+      messages: [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text: buildMemlayerPromptForProject(args?.project),
+          },
+        },
+      ],
+    }),
+  );
 
   server.registerTool(
     'push_context',
     {
       title: 'Push Project Context',
       description:
-        'Save project knowledge as Chunk (heading) -> Subheading -> Paragraph. Call action="preview" first to inspect existing chunk headings before deciding to merge_chunk or new_chunk.',
+        'Project -> Chunks -> Subheadings -> Content (no memories). Call action="preview" first to inspect metadata of all chunks in this project, then choose action="merge_chunk" or action="new_chunk" with descriptive subheading(s) and content.',
       inputSchema: {
         project: z.string().optional(),
         action: z.enum(['preview', 'new_chunk', 'merge_chunk']).default('preview'),
         heading: z.string().optional(),
+        description: z.string().optional(),
         subheading: z.string().optional(),
         content: z.string().optional(),
+        sections: z
+          .array(
+            z.object({
+              subheading: z.string(),
+              content: z.string(),
+            }),
+          )
+          .optional(),
         targetChunkId: z.string().optional(),
         replaceSection: z.boolean().optional(),
-        tags: z.array(z.string()).optional(),
       },
     },
     async (args) => {
@@ -68,15 +109,17 @@ async function bootstrap() {
   server.registerTool(
     'get_context',
     {
-      title: 'Get Project Context (Hierarchical)',
+      title: 'Get Project Context',
       description:
-        '3-level progressive drill-down without embeddings: (1) no args -> all chunk headings, (2) chunkId -> subheadings only, (3) chunkId + sectionId/subheading -> exact paragraph.',
+        '3-step drill-down inside the registered project: (1) no args -> metadata of all chunks, (2) chunkId -> subheadings of that chunk, (3) chunkId + sectionIds/subheadings (supports multiple) or sectionId/subheading -> exact text content.',
       inputSchema: {
         project: z.string().optional(),
         chunkId: z.string().optional(),
         chunkHeading: z.string().optional(),
         sectionId: z.string().optional(),
+        sectionIds: z.array(z.string()).optional(),
         subheading: z.string().optional(),
+        subheadings: z.array(z.string()).optional(),
         includeAllSections: z.boolean().optional(),
       },
     },

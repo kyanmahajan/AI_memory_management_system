@@ -1,24 +1,29 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
 import {
-  MemoryScope,
-  MemoryStatus,
-  MemoryType,
-  Prisma,
-  VersionChangeType,
-} from '@prisma/client';
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { McpAuthContext } from '../api-keys/api-keys.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { estimateTokens } from '../common/utils/tokens.util';
+
+export interface SectionInput {
+  subheading: string;
+  content: string;
+}
 
 export interface PushContextInput {
   project?: string;
   action: 'preview' | 'new_chunk' | 'merge_chunk';
   heading?: string;
+  description?: string;
   subheading?: string;
   content?: string;
+  sections?: SectionInput[];
   targetChunkId?: string;
   replaceSection?: boolean;
-  tags?: string[];
 }
 
 export interface GetContextInput {
@@ -26,7 +31,9 @@ export interface GetContextInput {
   chunkId?: string;
   chunkHeading?: string;
   sectionId?: string;
+  sectionIds?: string[];
   subheading?: string;
+  subheadings?: string[];
   includeAllSections?: boolean;
 }
 
@@ -36,16 +43,39 @@ interface ParsedSection {
 }
 
 /**
- * Splits markdown content on `## ` or `### ` headings into structured subheadings
- * so even multi-section pushes automatically become navigable without embeddings.
+ * Extracts descriptive subheading + content pairs from explicit sections array,
+ * an explicit subheading, or markdown `## ` / `### ` headings inside content.
  */
-function parseContentIntoSections(
-  content: string,
-  explicitSubheading?: string,
-): ParsedSection[] {
-  const trimmed = content.trim();
-  if (explicitSubheading?.trim()) {
-    return [{ subheading: explicitSubheading.trim(), content: trimmed }];
+function parseIncomingSections(input: {
+  sections?: SectionInput[];
+  subheading?: string;
+  content?: string;
+}): ParsedSection[] {
+  if (Array.isArray(input.sections) && input.sections.length > 0) {
+    const cleaned = input.sections
+      .map((s) => ({
+        subheading: s.subheading?.trim() || '',
+        content: s.content?.trim() || '',
+      }))
+      .filter((s) => s.subheading && s.content);
+
+    if (cleaned.length === 0) {
+      throw new BadRequestException(
+        'Each item in sections must have a non-empty descriptive subheading and content.',
+      );
+    }
+    return cleaned;
+  }
+
+  const trimmed = input.content?.trim();
+  if (!trimmed) {
+    throw new BadRequestException(
+      'content (or sections) is required when action is "new_chunk" or "merge_chunk".',
+    );
+  }
+
+  if (input.subheading?.trim()) {
+    return [{ subheading: input.subheading.trim(), content: trimmed }];
   }
 
   const lines = trimmed.split(/\r?\n/);
@@ -82,27 +112,84 @@ function parseContentIntoSections(
   return sections;
 }
 
+function readDescription(metadata: Prisma.JsonValue | null): string | null {
+  if (
+    metadata &&
+    typeof metadata === 'object' &&
+    !Array.isArray(metadata) &&
+    typeof (metadata as Record<string, unknown>).description === 'string'
+  ) {
+    return (metadata as Record<string, unknown>).description as string;
+  }
+  return null;
+}
+
+function formatSectionsText(
+  heading: string,
+  sections: Array<{ subheading: string; content: string }>,
+): string {
+  return [
+    `# ${heading}`,
+    ...sections.map((s) => `## ${s.subheading}\n${s.content}`),
+  ].join('\n\n');
+}
+
 @Injectable()
 export class McpService {
   constructor(private readonly prisma: PrismaService) {}
 
   /**
-   * Resolves target Project inside the authenticated user's workspace.
-   * Priority: explicit `project` arg (slug or uuid) -> API key's bound project -> first workspace project.
+   * Resolves the single active Project for this agent session.
+   *
+   * Strict scoping rule:
+   * - If the API key / OAuth token is bound to a project (`auth.boundProjectId`),
+   *   the agent is LOCKED to that project and cannot read or write any other project.
+   * - Only unbound tokens (e.g. workspace JWT) can choose a project by arg.
    */
   private async resolveProject(auth: McpAuthContext, projectRef?: string) {
-    const targetRef = projectRef?.trim() || auth.boundProjectId || undefined;
+    const requestedRef = projectRef?.trim();
 
-    if (targetRef) {
-      const byMatch = await this.prisma.project.findFirst({
+    if (auth.boundProjectId) {
+      const bound = await this.prisma.project.findFirst({
         where: {
+          id: auth.boundProjectId,
           workspaceId: auth.workspaceId,
-          OR: [{ id: targetRef }, { slug: targetRef.toLowerCase() }],
         },
       });
-      if (byMatch) return byMatch;
+      if (!bound) {
+        throw new NotFoundException(
+          'The project bound to this auth token no longer exists.',
+        );
+      }
+
+      if (
+        requestedRef &&
+        requestedRef !== bound.id &&
+        requestedRef.toLowerCase() !== bound.slug.toLowerCase() &&
+        requestedRef.toLowerCase() !== bound.name.toLowerCase()
+      ) {
+        throw new ForbiddenException(
+          `This token is strictly scoped to project "${bound.name}" (${bound.slug}). Access to "${requestedRef}" is denied.`,
+        );
+      }
+
+      return bound;
+    }
+
+    if (requestedRef) {
+      const matched = await this.prisma.project.findFirst({
+        where: {
+          workspaceId: auth.workspaceId,
+          OR: [
+            { id: requestedRef },
+            { slug: requestedRef.toLowerCase() },
+            { name: { equals: requestedRef, mode: 'insensitive' } },
+          ],
+        },
+      });
+      if (matched) return matched;
       throw new NotFoundException(
-        `Project "${targetRef}" not found in workspace.`,
+        `Project "${requestedRef}" not found in workspace.`,
       );
     }
 
@@ -111,83 +198,26 @@ export class McpService {
       orderBy: { createdAt: 'asc' },
     });
     if (!first) {
-      throw new NotFoundException('No projects exist in your workspace yet.');
+      throw new NotFoundException(
+        'No projects exist in your workspace yet. Register a project during auth or create one first.',
+      );
     }
     return first;
   }
 
   /**
-   * Finds or creates the primary Memory container for a Project so MCP agents
-   * can immediately push/read chunks without extra setup.
+   * Lists lightweight metadata of all chunks belonging directly to a project
+   * (zero paragraph content bodies — minimal token cost).
    */
-  private async getOrCreateProjectMemory(
-    auth: McpAuthContext,
-    projectId: string,
-    projectName: string,
-    projectSlug: string,
-  ) {
-    const existing = await this.prisma.memory.findFirst({
-      where: {
-        workspaceId: auth.workspaceId,
-        projectId,
-      },
-      orderBy: [{ pinned: 'desc' }, { createdAt: 'asc' }],
-    });
-    if (existing) return existing;
-
-    return this.prisma.$transaction(async (tx) => {
-      const tempCode = `MEM-TMP-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
-      const created = await tx.memory.create({
-        data: {
-          code: tempCode,
-          workspaceId: auth.workspaceId,
-          projectId,
-          authorId: auth.userId,
-          title: `${projectName} Context`,
-          content: `Shared agent memory container for project "${projectSlug}".`,
-          status: MemoryStatus.ACTIVE,
-          scope: MemoryScope.PROJECT,
-          type: MemoryType.CONTEXT,
-          tags: ['mcp', projectSlug],
-          pinned: true,
-          tokenCount: 12,
-        },
-      });
-      const finalCode = `MEM-${1000 + created.seq}`;
-      await tx.memoryVersion.create({
-        data: {
-          memoryId: created.id,
-          authorId: auth.userId,
-          summary: `Auto-initialized MCP memory container for ${projectName}`,
-          changeType: VersionChangeType.CREATED,
-        },
-      });
-      return tx.memory.update({
-        where: { id: created.id },
-        data: { code: finalCode },
-      });
-    });
-  }
-
-  /**
-   * Builds a lightweight heading index across all chunks in a project
-   * (zero paragraph payloads — minimal token cost).
-   */
-  private async listChunkHeadings(workspaceId: string, projectId: string) {
+  private async listProjectChunkMetadata(projectId: string) {
     const chunks = await this.prisma.memoryChunk.findMany({
-      where: {
-        memory: {
-          workspaceId,
-          projectId,
-        },
-      },
+      where: { projectId },
       select: {
         id: true,
-        memoryId: true,
         orderIndex: true,
         heading: true,
+        metadata: true,
         tokenCount: true,
-        content: true,
         updatedAt: true,
         sections: {
           orderBy: { orderIndex: 'asc' },
@@ -198,117 +228,90 @@ export class McpService {
           },
         },
       },
-      orderBy: [{ memoryId: 'asc' }, { orderIndex: 'asc' }],
+      orderBy: { orderIndex: 'asc' },
     });
 
-    return chunks.map((c) => {
-      const subheadings =
-        c.sections.length > 0
-          ? c.sections.map((s) => s.subheading)
-          : ['Overview'];
-      return {
-        chunkId: c.id,
-        heading: c.heading || `Chunk #${c.orderIndex + 1}`,
-        tokenCount: c.tokenCount,
-        sectionCount: subheadings.length,
-        subheadings,
-        updatedAt: c.updatedAt.toISOString(),
-      };
-    });
+    return chunks.map((c) => ({
+      chunkId: c.id,
+      heading: c.heading || `Chunk #${c.orderIndex + 1}`,
+      description: readDescription(c.metadata),
+      tokenCount: c.tokenCount,
+      sectionCount: c.sections.length,
+      subheadings: c.sections.map((s) => ({
+        sectionId: s.id,
+        subheading: s.subheading,
+        tokenCount: s.tokenCount,
+      })),
+      updatedAt: c.updatedAt.toISOString(),
+    }));
   }
 
   private async syncChunkContentAndTokens(
     tx: Prisma.TransactionClient,
     chunkId: string,
-    memoryId: string,
   ) {
     const chunk = await tx.memoryChunk.findUnique({
       where: { id: chunkId },
       include: { sections: { orderBy: { orderIndex: 'asc' } } },
     });
-    if (!chunk) return;
+    if (!chunk) return null;
 
     const combinedContent = chunk.sections
       .map((s) => `### ${s.subheading}\n${s.content}`)
       .join('\n\n');
+    const description = readDescription(chunk.metadata) ?? '';
     const chunkTokens =
-      estimateTokens(chunk.heading ?? '') +
+      estimateTokens(`${chunk.heading ?? ''} ${description}`) +
       chunk.sections.reduce((acc, s) => acc + s.tokenCount, 0);
 
-    await tx.memoryChunk.update({
+    return tx.memoryChunk.update({
       where: { id: chunkId },
       data: {
         content: combinedContent,
         tokenCount: chunkTokens,
       },
-    });
-
-    const memory = await tx.memory.findUnique({
-      where: { id: memoryId },
-      select: {
-        title: true,
-        content: true,
-        chunks: { select: { tokenCount: true } },
-      },
-    });
-    if (!memory) return;
-    const totalTokens =
-      estimateTokens(`${memory.title} ${memory.content}`) +
-      memory.chunks.reduce((acc, c) => acc + c.tokenCount, 0);
-
-    await tx.memory.update({
-      where: { id: memoryId },
-      data: { tokenCount: totalTokens },
+      include: { sections: { orderBy: { orderIndex: 'asc' } } },
     });
   }
 
   // =========================================================================
-  // TOOL 1: push_context
+  // TOOL 1: push_context (Project -> Chunks -> Subheadings -> Content)
   // =========================================================================
   async pushContext(auth: McpAuthContext, input: PushContextInput) {
     const project = await this.resolveProject(auth, input.project);
-    const existingChunks = await this.listChunkHeadings(
-      auth.workspaceId,
-      project.id,
-    );
+    const existingChunks = await this.listProjectChunkMetadata(project.id);
 
-    // Step 1: Preview mode — agent inspects previous chunk headings BEFORE committing
+    // Step 1: Preview — agent inspects metadata of ALL chunks in the project
     if (input.action === 'preview') {
       return {
         project: { id: project.id, name: project.name, slug: project.slug },
         totalChunks: existingChunks.length,
-        existingChunks,
+        chunks: existingChunks,
         guidance:
           existingChunks.length === 0
-            ? 'No chunks exist yet in this project. Call push_context with action="new_chunk", heading, optional subheading, and content.'
-            : 'Review existingChunks above. If your update belongs under an existing topic, call push_context with action="merge_chunk", targetChunkId, subheading, and content. Otherwise call push_context with action="new_chunk", heading, optional subheading, and content.',
+            ? 'No chunks exist yet in this project. Call push_context with action="new_chunk", a descriptive heading, optional description, a descriptive subheading, and content.'
+            : 'Review chunks metadata above and decide whether this belongs inside an existing chunk or deserves a new chunk. To fit inside an existing chunk: call action="merge_chunk" with targetChunkId, descriptive subheading, and content. To create a new chunk: call action="new_chunk" with descriptive heading, optional description, descriptive subheading, and content.',
       };
     }
 
-    const content = input.content?.trim();
-    if (!content) {
-      throw new NotFoundException(
-        'content is required when action is "new_chunk" or "merge_chunk".',
-      );
-    }
+    const parsedSections = parseIncomingSections({
+      sections: input.sections,
+      subheading: input.subheading,
+      content: input.content,
+    });
 
-    const parsedSections = parseContentIntoSections(content, input.subheading);
-
-    // Step 2: Merge into an existing chunk
+    // Step 2: Fit inside an existing chunk (add/append/replace descriptive subheadings)
     if (input.action === 'merge_chunk') {
-      if (!input.targetChunkId) {
-        throw new NotFoundException(
-          'targetChunkId is required when action="merge_chunk". Call action="preview" first to inspect chunkIds.',
+      if (!input.targetChunkId?.trim()) {
+        throw new BadRequestException(
+          'targetChunkId is required when action="merge_chunk". Call action="preview" first to inspect chunk metadata.',
         );
       }
 
       const targetChunk = await this.prisma.memoryChunk.findFirst({
         where: {
-          id: input.targetChunkId,
-          memory: {
-            workspaceId: auth.workspaceId,
-            projectId: project.id,
-          },
+          id: input.targetChunkId.trim(),
+          projectId: project.id,
         },
         include: { sections: { orderBy: { orderIndex: 'asc' } } },
       });
@@ -320,17 +323,20 @@ export class McpService {
       }
 
       const merged = await this.prisma.$transaction(async (tx) => {
-        // Ensure legacy manual chunk content becomes a real section before merging
-        if (targetChunk.sections.length === 0 && targetChunk.content.trim()) {
-          await tx.chunkSection.create({
+        if (input.description?.trim()) {
+          const prevMeta =
+            targetChunk.metadata &&
+            typeof targetChunk.metadata === 'object' &&
+            !Array.isArray(targetChunk.metadata)
+              ? (targetChunk.metadata as Record<string, unknown>)
+              : {};
+          await tx.memoryChunk.update({
+            where: { id: targetChunk.id },
             data: {
-              chunkId: targetChunk.id,
-              orderIndex: 0,
-              subheading: 'Overview',
-              content: targetChunk.content.trim(),
-              tokenCount: estimateTokens(
-                `Overview ${targetChunk.content.trim()}`,
-              ),
+              metadata: {
+                ...prevMeta,
+                description: input.description.trim(),
+              } as Prisma.InputJsonValue,
             },
           });
         }
@@ -340,7 +346,6 @@ export class McpService {
           orderBy: { orderIndex: 'asc' },
         });
         let nextOrder = currentSections.length;
-        const touchedSubheadings: string[] = [];
 
         for (const incoming of parsedSections) {
           const existingSec = currentSections.find(
@@ -362,9 +367,6 @@ export class McpService {
                 ),
               },
             });
-            touchedSubheadings.push(
-              `${existingSec.subheading} (${input.replaceSection ? 'replaced' : 'appended'})`,
-            );
           } else {
             await tx.chunkSection.create({
               data: {
@@ -377,35 +379,13 @@ export class McpService {
                 ),
               },
             });
-            touchedSubheadings.push(`${incoming.subheading} (added)`);
           }
         }
 
-        await this.syncChunkContentAndTokens(
-          tx,
-          targetChunk.id,
-          targetChunk.memoryId,
-        );
-
-        await tx.memoryVersion.create({
-          data: {
-            memoryId: targetChunk.memoryId,
-            authorId: auth.userId,
-            summary: `[MCP merge] ${targetChunk.heading ?? 'Chunk'} -> ${touchedSubheadings.join(', ')}`,
-            changeType: VersionChangeType.CHUNK_UPDATED,
-          },
-        });
-
-        return tx.memoryChunk.findUnique({
-          where: { id: targetChunk.id },
-          include: { sections: { orderBy: { orderIndex: 'asc' } } },
-        });
+        return this.syncChunkContentAndTokens(tx, targetChunk.id);
       });
 
-      const updatedHeadings = await this.listChunkHeadings(
-        auth.workspaceId,
-        project.id,
-      );
+      const updatedChunks = await this.listProjectChunkMetadata(project.id);
 
       return {
         status: 'merged',
@@ -413,6 +393,7 @@ export class McpService {
         chunk: {
           chunkId: merged!.id,
           heading: merged!.heading,
+          description: readDescription(merged!.metadata),
           tokenCount: merged!.tokenCount,
           subheadings: merged!.sections.map((s) => ({
             sectionId: s.id,
@@ -420,28 +401,23 @@ export class McpService {
             tokenCount: s.tokenCount,
           })),
         },
-        allChunkHeadings: updatedHeadings,
+        chunks: updatedChunks,
       };
     }
 
-    // Step 3: Create a brand-new chunk
+    // Step 3: Create a new chunk directly under this project (no Memory layer)
     const heading = input.heading?.trim();
     if (!heading) {
-      throw new NotFoundException(
+      throw new BadRequestException(
         'heading is required when action="new_chunk".',
       );
     }
 
-    const container = await this.getOrCreateProjectMemory(
-      auth,
-      project.id,
-      project.name,
-      project.slug,
-    );
+    const description = input.description?.trim() || null;
 
     const createdChunk = await this.prisma.$transaction(async (tx) => {
       const orderIndex = await tx.memoryChunk.count({
-        where: { memoryId: container.id },
+        where: { projectId: project.id },
       });
 
       const sectionRows = parsedSections.map((s, idx) => ({
@@ -455,53 +431,26 @@ export class McpService {
         .map((s) => `### ${s.subheading}\n${s.content}`)
         .join('\n\n');
       const chunkTokens =
-        estimateTokens(heading) +
+        estimateTokens(`${heading} ${description ?? ''}`) +
         sectionRows.reduce((sum, s) => sum + s.tokenCount, 0);
 
-      const chunk = await tx.memoryChunk.create({
+      return tx.memoryChunk.create({
         data: {
-          memoryId: container.id,
+          projectId: project.id,
           orderIndex,
           heading,
           content: combinedContent,
           tokenCount: chunkTokens,
+          metadata: description
+            ? ({ description } as Prisma.InputJsonValue)
+            : undefined,
           sections: { create: sectionRows },
         },
         include: { sections: { orderBy: { orderIndex: 'asc' } } },
       });
-
-      // Merge optional tags onto container memory
-      if (input.tags?.length) {
-        const mergedTags = Array.from(
-          new Set([
-            ...container.tags,
-            ...input.tags.map((t) => t.trim().toLowerCase()).filter(Boolean),
-          ]),
-        );
-        await tx.memory.update({
-          where: { id: container.id },
-          data: { tags: mergedTags },
-        });
-      }
-
-      await this.syncChunkContentAndTokens(tx, chunk.id, container.id);
-
-      await tx.memoryVersion.create({
-        data: {
-          memoryId: container.id,
-          authorId: auth.userId,
-          summary: `[MCP push] New chunk "${heading}" (${sectionRows.length} subheading${sectionRows.length === 1 ? '' : 's'})`,
-          changeType: VersionChangeType.CHUNK_ADDED,
-        },
-      });
-
-      return chunk;
     });
 
-    const updatedHeadings = await this.listChunkHeadings(
-      auth.workspaceId,
-      project.id,
-    );
+    const updatedChunks = await this.listProjectChunkMetadata(project.id);
 
     return {
       status: 'created',
@@ -509,6 +458,7 @@ export class McpService {
       chunk: {
         chunkId: createdChunk.id,
         heading: createdChunk.heading,
+        description: readDescription(createdChunk.metadata),
         tokenCount: createdChunk.tokenCount,
         subheadings: createdChunk.sections.map((s) => ({
           sectionId: s.id,
@@ -516,19 +466,19 @@ export class McpService {
           tokenCount: s.tokenCount,
         })),
       },
-      allChunkHeadings: updatedHeadings,
+      chunks: updatedChunks,
     };
   }
 
   // =========================================================================
-  // TOOL 2: get_context (3-level compute-efficient drill-down, ZERO embeddings)
+  // TOOL 2: get_context (no args -> chunk metadata -> subheadings -> content)
   // =========================================================================
   async getContext(auth: McpAuthContext, input: GetContextInput) {
     const project = await this.resolveProject(auth, input.project);
 
-    // LEVEL 1: No chunk specified -> return lightweight index of ALL chunk headings
+    // LEVEL 1: Called with NO chunk selected -> metadata of ALL chunks in project
     if (!input.chunkId && !input.chunkHeading) {
-      const chunks = await this.listChunkHeadings(auth.workspaceId, project.id);
+      const chunks = await this.listProjectChunkMetadata(project.id);
       return {
         level: 'chunks',
         project: { id: project.id, name: project.name, slug: project.slug },
@@ -536,18 +486,15 @@ export class McpService {
         chunks,
         nextStep:
           chunks.length === 0
-            ? 'Project memory is empty. Use push_context to save project knowledge.'
-            : 'Pick the relevant chunkId above and call get_context({ chunkId }) to list its subheadings without loading unnecessary paragraphs.',
+            ? 'No chunks exist in this project yet. Use push_context to add knowledge.'
+            : 'Call get_context({ chunkId }) for the relevant chunk to list its subheadings, then request one or multiple subheadings.',
       };
     }
 
-    // Resolve target chunk
+    // Resolve target chunk strictly inside this project
     const chunk = await this.prisma.memoryChunk.findFirst({
       where: {
-        memory: {
-          workspaceId: auth.workspaceId,
-          projectId: project.id,
-        },
+        projectId: project.id,
         ...(input.chunkId
           ? { id: input.chunkId }
           : {
@@ -564,86 +511,83 @@ export class McpService {
 
     if (!chunk) {
       throw new NotFoundException(
-        `Chunk not found in project "${project.slug}". Call get_context() with no arguments to see all chunk headings.`,
+        `Chunk not found in project "${project.slug}". Call get_context() with no arguments to see all chunk metadata.`,
       );
     }
 
-    // Support manual chunks created in UI before ChunkSection rows existed
-    const effectiveSections =
-      chunk.sections.length > 0
-        ? chunk.sections
-        : parseContentIntoSections(chunk.content).map((s, idx) => ({
-            id: `virtual-${idx}`,
-            subheading: s.subheading,
-            content: s.content,
-            tokenCount: estimateTokens(`${s.subheading} ${s.content}`),
-            orderIndex: idx,
-            updatedAt: chunk.updatedAt,
-          }));
+    const heading = chunk.heading || `Chunk #${chunk.orderIndex + 1}`;
+    const description = readDescription(chunk.metadata);
 
-    // LEVEL 2: Chunk selected, no subheading/section selected -> return ONLY subheadings index
-    if (!input.sectionId && !input.subheading && !input.includeAllSections) {
+    const requestedIds = new Set<string>(
+      [
+        ...(input.sectionIds ?? []),
+        ...(input.sectionId ? [input.sectionId] : []),
+      ]
+        .map((id) => id.trim())
+        .filter(Boolean),
+    );
+    const requestedNames = [
+      ...(input.subheadings ?? []),
+      ...(input.subheading ? [input.subheading] : []),
+    ]
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+
+    // LEVEL 2: Chunk selected, no subheadings requested -> return ONLY subheadings list
+    if (
+      requestedIds.size === 0 &&
+      requestedNames.length === 0 &&
+      !input.includeAllSections
+    ) {
       return {
         level: 'subheadings',
         project: { id: project.id, name: project.name, slug: project.slug },
         chunkId: chunk.id,
-        heading: chunk.heading || `Chunk #${chunk.orderIndex + 1}`,
+        heading,
+        description,
         totalTokens: chunk.tokenCount,
-        subheadings: effectiveSections.map((s) => ({
+        subheadings: chunk.sections.map((s) => ({
           sectionId: s.id,
           subheading: s.subheading,
           tokenCount: s.tokenCount,
           updatedAt: s.updatedAt.toISOString(),
         })),
         nextStep:
-          'Call get_context({ chunkId, sectionId }) or get_context({ chunkId, subheading }) to read only the exact paragraph(s) you need. Pass includeAllSections: true only if you need the entire chunk.',
+          'Call get_context({ chunkId, sectionIds: [...] }) or get_context({ chunkId, subheadings: [...] }) to retrieve one or multiple subheadings. Pass includeAllSections: true only if you need every subheading in this chunk.',
       };
     }
 
-    // LEVEL 3: Read exact paragraph(s) for chosen subheading (or full chunk if requested)
-    if (input.includeAllSections) {
-      return {
-        level: 'content',
-        project: { id: project.id, name: project.name, slug: project.slug },
-        chunkId: chunk.id,
-        heading: chunk.heading || `Chunk #${chunk.orderIndex + 1}`,
-        sections: effectiveSections.map((s) => ({
-          sectionId: s.id,
-          subheading: s.subheading,
-          tokenCount: s.tokenCount,
-          content: s.content,
-        })),
-      };
-    }
-
-    const matched = effectiveSections.filter((s) => {
-      if (input.sectionId && s.id === input.sectionId) return true;
-      if (
-        input.subheading &&
-        s.subheading.toLowerCase().includes(input.subheading.trim().toLowerCase())
-      ) {
-        return true;
-      }
-      return false;
-    });
+    // LEVEL 3: Return text of the chosen subheading(s) (or entire chunk)
+    const matched = input.includeAllSections
+      ? chunk.sections
+      : chunk.sections.filter((s) => {
+          if (requestedIds.has(s.id)) return true;
+          const lower = s.subheading.toLowerCase();
+          return requestedNames.some((q) => lower.includes(q));
+        });
 
     if (matched.length === 0) {
       throw new NotFoundException(
-        `Subheading not found inside chunk "${chunk.heading}". Available subheadings: ${effectiveSections.map((s) => s.subheading).join(', ')}`,
+        `Subheading(s) not found inside chunk "${heading}". Available subheadings: ${chunk.sections.map((s) => s.subheading).join(', ')}`,
       );
     }
+
+    const sectionsOut = matched.map((s) => ({
+      sectionId: s.id,
+      subheading: s.subheading,
+      tokenCount: s.tokenCount,
+      content: s.content,
+    }));
 
     return {
       level: 'content',
       project: { id: project.id, name: project.name, slug: project.slug },
       chunkId: chunk.id,
-      heading: chunk.heading || `Chunk #${chunk.orderIndex + 1}`,
-      sections: matched.map((s) => ({
-        sectionId: s.id,
-        subheading: s.subheading,
-        tokenCount: s.tokenCount,
-        content: s.content,
-      })),
+      heading,
+      description,
+      matchedCount: sectionsOut.length,
+      sections: sectionsOut,
+      text: formatSectionsText(heading, sectionsOut),
     };
   }
 }

@@ -90,6 +90,7 @@ export class OAuthController {
         resource: body.resource,
         email: body.email ?? '',
         password: body.password ?? '',
+        project: body.project ?? '',
       });
 
       const redirect = new URL(body.redirect_uri);
@@ -123,6 +124,7 @@ export class OAuthController {
         scope: body.scope ?? 'mcp:tools',
         resource: body.resource ?? '',
         email: body.email ?? '',
+        project: body.project ?? '',
         error: message,
       });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');

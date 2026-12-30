@@ -8,6 +8,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Request } from 'express';
 import { hashApiKey } from '../api-keys/api-keys.service';
 import { AuthService } from '../auth/auth.service';
+import { slugify } from '../common/utils/tokens.util';
 import { PrismaService } from '../prisma/prisma.service';
 
 export function getPublicBaseUrl(req: Request): string {
@@ -164,6 +165,7 @@ export class OAuthService {
     resource?: string;
     email: string;
     password: string;
+    project: string;
   }) {
     const client = await this.validateAuthorizeRequest({
       client_id: input.client_id,
@@ -172,6 +174,13 @@ export class OAuthService {
       code_challenge: input.code_challenge,
       code_challenge_method: input.code_challenge_method,
     });
+
+    const projectName = input.project?.trim();
+    if (!projectName) {
+      throw new BadRequestException(
+        'Project name or slug is required to authorize this agent.',
+      );
+    }
 
     const user = await this.authService.loginWithEmail({
       email: input.email,
@@ -186,6 +195,30 @@ export class OAuthService {
       throw new UnauthorizedException('No workspace found for this user');
     }
 
+    // Resolve existing project (by slug or name) or create it for this workspace
+    const projectSlug = slugify(projectName) || `project-${Date.now()}`;
+    let project = await this.prisma.project.findFirst({
+      where: {
+        workspaceId: membership.workspaceId,
+        OR: [
+          { slug: projectSlug },
+          { name: { equals: projectName, mode: 'insensitive' } },
+          { id: projectName },
+        ],
+      },
+    });
+    if (!project) {
+      project = await this.prisma.project.create({
+        data: {
+          workspaceId: membership.workspaceId,
+          ownerId: user.id,
+          name: projectName,
+          slug: projectSlug,
+          description: `Registered via OAuth by ${client.clientName}`,
+        },
+      });
+    }
+
     const rawCode = randomBytes(32).toString('base64url');
     const codeHash = sha256Hex(rawCode);
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 min
@@ -196,6 +229,7 @@ export class OAuthService {
         clientId: client.clientId,
         userId: user.id,
         workspaceId: membership.workspaceId,
+        projectId: project.id,
         redirectUri: input.redirect_uri,
         codeChallenge: input.code_challenge,
         codeChallengeMethod: input.code_challenge_method,
@@ -205,16 +239,17 @@ export class OAuthService {
       },
     });
 
-    return { code: rawCode, client };
+    return { code: rawCode, client, project };
   }
 
   /**
-   * Issues a revocable `ml_live_sk_...` API key stored in `api_keys`
-   * so connected ChatGPT/Claude.ai sessions appear directly in `/api-keys`!
+   * Issues a revocable `ml_live_sk_...` API key stored in `api_keys`,
+   * strictly bound to the project selected during OAuth authorization.
    */
   private async mintAccessAndRefreshTokens(params: {
     userId: string;
     workspaceId: string;
+    projectId: string | null;
     clientId: string;
     clientName: string;
     scope: string;
@@ -225,6 +260,7 @@ export class OAuthService {
     await this.prisma.apiKey.create({
       data: {
         workspaceId: params.workspaceId,
+        projectId: params.projectId,
         userId: params.userId,
         name: `OAuth: ${params.clientName}`.slice(0, 80),
         prefix,
@@ -236,6 +272,7 @@ export class OAuthService {
       {
         sub: params.userId,
         workspaceId: params.workspaceId,
+        projectId: params.projectId,
         clientId: params.clientId,
         clientName: params.clientName,
         scope: params.scope,
@@ -250,6 +287,7 @@ export class OAuthService {
       expires_in: 30 * 24 * 60 * 60, // 30 days
       refresh_token: refreshToken,
       scope: params.scope,
+      ...(params.projectId ? { project_id: params.projectId } : {}),
     };
   }
 
@@ -303,6 +341,7 @@ export class OAuthService {
       return this.mintAccessAndRefreshTokens({
         userId: authCode.userId,
         workspaceId: authCode.workspaceId,
+        projectId: authCode.projectId,
         clientId: authCode.clientId,
         clientName: client?.clientName || 'MCP Client',
         scope: authCode.scope,
@@ -317,6 +356,7 @@ export class OAuthService {
         const payload = await this.jwtService.verifyAsync<{
           sub: string;
           workspaceId: string;
+          projectId?: string | null;
           clientId: string;
           clientName: string;
           scope: string;
@@ -330,6 +370,7 @@ export class OAuthService {
         return this.mintAccessAndRefreshTokens({
           userId: payload.sub,
           workspaceId: payload.workspaceId,
+          projectId: payload.projectId ?? null,
           clientId: payload.clientId,
           clientName: payload.clientName || 'MCP Client',
           scope: payload.scope || 'mcp:tools',

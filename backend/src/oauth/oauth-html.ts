@@ -18,6 +18,7 @@ export interface AuthorizePageProps {
   resource: string;
   error?: string;
   email?: string;
+  project?: string;
 }
 
 export function renderAuthorizePage(props: AuthorizePageProps): string {
@@ -134,7 +135,7 @@ export function renderAuthorizePage(props: AuthorizePageProps): string {
       color: #e4e4e7;
       margin-bottom: 6px;
     }
-    input[type="email"], input[type="password"] {
+    input[type="email"], input[type="password"], input[type="text"] {
       width: 100%;
       height: 38px;
       padding: 0 12px;
@@ -191,8 +192,8 @@ export function renderAuthorizePage(props: AuthorizePageProps): string {
 
     <div class="scopes">
       <div class="scopes-title">Requested MCP Tools</div>
-      <div class="scope-item"><span class="dot"></span>get_context — read chunk headings &amp; paragraphs</div>
-      <div class="scope-item"><span class="dot"></span>push_context — preview, create &amp; merge chunks</div>
+      <div class="scope-item"><span class="dot"></span>get_context — browse chunk metadata, subheadings &amp; content</div>
+      <div class="scope-item"><span class="dot"></span>push_context — inspect chunk metadata, create or update chunks</div>
     </div>
 
     ${errBlock}
@@ -205,6 +206,12 @@ export function renderAuthorizePage(props: AuthorizePageProps): string {
       <input type="hidden" name="state" value="${escapeHtml(props.state)}" />
       <input type="hidden" name="scope" value="${escapeHtml(props.scope)}" />
       <input type="hidden" name="resource" value="${escapeHtml(props.resource)}" />
+
+      <label for="project">Project Name or Slug</label>
+      <input id="project" name="project" type="text" required placeholder="e.g. my-app or Payments API" value="${escapeHtml(props.project ?? '')}" />
+      <p style="margin:-9px 0 14px;font-size:11.5px;color:#868794;line-height:1.4;">
+        This agent will only access chunks inside this project. Created automatically if it doesn't exist yet.
+      </p>
 
       <label for="email">MemLayer Email</label>
       <input id="email" name="email" type="email" required autocomplete="email" placeholder="you@company.com" value="${escapeHtml(props.email ?? '')}" />

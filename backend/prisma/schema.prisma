@@ -123,9 +123,10 @@ model Project {
   createdAt   DateTime    @default(now()) @map("created_at")
   updatedAt   DateTime    @updatedAt @map("updated_at")
 
-  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  owner     User      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  workspace Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  owner     User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   memories  Memory[]
+  chunks    MemoryChunk[]
   apiKeys   ApiKey[]
 
   @@unique([workspaceId, slug])
@@ -171,7 +172,8 @@ model Memory {
 
 model MemoryChunk {
   id         String   @id @default(uuid())
-  memoryId   String   @map("memory_id")
+  projectId  String?  @map("project_id")
+  memoryId   String?  @map("memory_id")
   orderIndex Int      @default(0) @map("order_index")
   heading    String?
   content    String
@@ -180,9 +182,11 @@ model MemoryChunk {
   createdAt  DateTime @default(now()) @map("created_at")
   updatedAt  DateTime @updatedAt @map("updated_at")
 
-  memory   Memory         @relation(fields: [memoryId], references: [id], onDelete: Cascade)
+  project  Project?       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  memory   Memory?        @relation(fields: [memoryId], references: [id], onDelete: Cascade)
   sections ChunkSection[]
 
+  @@index([projectId, orderIndex])
   @@index([memoryId, orderIndex])
   @@map("memory_chunks")
 }
@@ -246,6 +250,7 @@ model OAuthAuthCode {
   clientId            String    @map("client_id")
   userId              String    @map("user_id")
   workspaceId         String    @map("workspace_id")
+  projectId           String?   @map("project_id")
   redirectUri         String    @map("redirect_uri")
   codeChallenge       String    @map("code_challenge")
   codeChallengeMethod String    @default("S256") @map("code_challenge_method")
