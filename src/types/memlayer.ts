@@ -60,8 +60,29 @@ export interface ProjectItem {
   createdAt: string;
   updatedAt: string;
   _count?: {
-    memories: number;
+    chunks: number;
+    memories?: number;
   };
+}
+
+export interface ProjectChunk {
+  id: string;
+  projectId: string | null;
+  memoryId?: string | null;
+  orderIndex: number;
+  heading: string | null;
+  description: string | null;
+  content: string;
+  tokenCount: number;
+  metadata?: Record<string, unknown> | null;
+  project?: {
+    id: string;
+    name: string;
+    slug: string;
+  } | null;
+  sections: ChunkSection[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ChunkSection {

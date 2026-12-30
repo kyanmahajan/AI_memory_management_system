@@ -44,6 +44,8 @@ export function useProjects(enabled = true) {
     queryKey: ["projects"],
     queryFn: () => memlayerApi.listProjects(),
     enabled,
+    staleTime: 5_000,
+    refetchOnWindowFocus: true,
   });
 }
 
@@ -65,7 +67,141 @@ export function useDeleteProject() {
     mutationFn: (id: string) => memlayerApi.deleteProject(id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["projects"] });
+      qc.invalidateQueries({ queryKey: ["project-chunks"] });
       qc.invalidateQueries({ queryKey: ["memories"] });
+    },
+  });
+}
+
+// --- Direct Project -> Chunks -> Subheadings -> Content hooks ---
+export function useProjectChunks(
+  params: { projectId?: string; q?: string } = {},
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: ["project-chunks", params],
+    queryFn: () => memlayerApi.listProjectChunks(params),
+    enabled,
+    staleTime: 5_000,
+    refetchOnWindowFocus: true,
+    refetchInterval: 10_000,
+  });
+}
+
+export function useCreateProjectChunk() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      projectId,
+      ...input
+    }: {
+      projectId: string;
+      heading: string;
+      description?: string;
+      subheading?: string;
+      content?: string;
+      sections?: { subheading: string; content: string }[];
+    }) => memlayerApi.createProjectChunk(projectId, input),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["project-chunks"] });
+      qc.invalidateQueries({ queryKey: ["projects"] });
+    },
+  });
+}
+
+export function useUpdateProjectChunk() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      projectId,
+      chunkId,
+      heading,
+      description,
+    }: {
+      projectId: string;
+      chunkId: string;
+      heading?: string;
+      description?: string;
+    }) => memlayerApi.updateProjectChunk(projectId, chunkId, { heading, description }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["project-chunks"] });
+      qc.invalidateQueries({ queryKey: ["projects"] });
+    },
+  });
+}
+
+export function useDeleteProjectChunk() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ projectId, chunkId }: { projectId: string; chunkId: string }) =>
+      memlayerApi.deleteProjectChunk(projectId, chunkId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["project-chunks"] });
+      qc.invalidateQueries({ queryKey: ["projects"] });
+    },
+  });
+}
+
+export function useAddChunkSection() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      projectId,
+      chunkId,
+      subheading,
+      content,
+    }: {
+      projectId: string;
+      chunkId: string;
+      subheading: string;
+      content: string;
+    }) => memlayerApi.addChunkSection(projectId, chunkId, { subheading, content }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["project-chunks"] });
+    },
+  });
+}
+
+export function useUpdateChunkSection() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      projectId,
+      chunkId,
+      sectionId,
+      subheading,
+      content,
+    }: {
+      projectId: string;
+      chunkId: string;
+      sectionId: string;
+      subheading?: string;
+      content?: string;
+    }) =>
+      memlayerApi.updateChunkSection(projectId, chunkId, sectionId, {
+        subheading,
+        content,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["project-chunks"] });
+    },
+  });
+}
+
+export function useDeleteChunkSection() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      projectId,
+      chunkId,
+      sectionId,
+    }: {
+      projectId: string;
+      chunkId: string;
+      sectionId: string;
+    }) => memlayerApi.deleteChunkSection(projectId, chunkId, sectionId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["project-chunks"] });
     },
   });
 }

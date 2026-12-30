@@ -9,6 +9,7 @@ import type {
   MemoryScope,
   MemoryStatus,
   MemoryType,
+  ProjectChunk,
   ProjectItem,
   UserProfile,
 } from "@/types/memlayer";
@@ -100,6 +101,86 @@ export const memlayerApi = {
 
   async deleteProject(id: string): Promise<{ ok: boolean; id: string }> {
     return request(`/projects/${id}`, { method: "DELETE" });
+  },
+
+  // --- Direct Project -> Chunks -> Subheadings -> Content ---
+  async listProjectChunks(params: { projectId?: string; q?: string } = {}): Promise<ProjectChunk[]> {
+    const qs = new URLSearchParams();
+    if (params.projectId && params.projectId !== "all") {
+      qs.set("projectId", params.projectId);
+    }
+    if (params.q?.trim()) qs.set("q", params.q.trim());
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request(`/projects/chunks${suffix}`);
+  },
+
+  async createProjectChunk(
+    projectId: string,
+    input: {
+      heading: string;
+      description?: string;
+      subheading?: string;
+      content?: string;
+      sections?: { subheading: string; content: string }[];
+    },
+  ): Promise<ProjectChunk> {
+    return request(`/projects/${projectId}/chunks`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  async updateProjectChunk(
+    projectId: string,
+    chunkId: string,
+    input: { heading?: string; description?: string },
+  ): Promise<ProjectChunk> {
+    return request(`/projects/${projectId}/chunks/${chunkId}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  },
+
+  async deleteProjectChunk(
+    projectId: string,
+    chunkId: string,
+  ): Promise<{ ok: boolean; id: string }> {
+    return request(`/projects/${projectId}/chunks/${chunkId}`, {
+      method: "DELETE",
+    });
+  },
+
+  async addChunkSection(
+    projectId: string,
+    chunkId: string,
+    input: { subheading: string; content: string },
+  ): Promise<ProjectChunk> {
+    return request(`/projects/${projectId}/chunks/${chunkId}/sections`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  async updateChunkSection(
+    projectId: string,
+    chunkId: string,
+    sectionId: string,
+    input: { subheading?: string; content?: string },
+  ): Promise<ProjectChunk> {
+    return request(`/projects/${projectId}/chunks/${chunkId}/sections/${sectionId}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  },
+
+  async deleteChunkSection(
+    projectId: string,
+    chunkId: string,
+    sectionId: string,
+  ): Promise<ProjectChunk> {
+    return request(`/projects/${projectId}/chunks/${chunkId}/sections/${sectionId}`, {
+      method: "DELETE",
+    });
   },
 
   // --- Memories ---

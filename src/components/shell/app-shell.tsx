@@ -6,7 +6,6 @@ import { usePathname, useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTheme } from "next-themes";
 import {
-  Brain,
   CaretDown,
   FolderSimple,
   Gear,
@@ -20,9 +19,9 @@ import {
   SidebarSimple,
   SignOut,
   SquaresFour,
+  Stack,
   Sun,
   TerminalWindow,
-  WarningCircle,
   WebhooksLogo,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
@@ -42,8 +41,8 @@ import { CreateMemoryDialog } from "@/components/memory/create-memory-dialog";
 import { authApi } from "@/lib/auth-api";
 import {
   useAuthUser,
-  useMemories,
   useProfile,
+  useProjectChunks,
   useProjects,
 } from "@/hooks/use-memlayer";
 import { useUiStore } from "@/stores/ui-store";
@@ -53,7 +52,7 @@ interface NavItem {
   href: string;
   label: string;
   icon: React.ComponentType<{ size?: number; weight?: "regular" | "fill"; className?: string }>;
-  badgeKey?: "memories" | "triage";
+  badgeKey?: "chunks";
 }
 
 const NAV_GROUPS: { heading: string; items: NavItem[] }[] = [
@@ -66,11 +65,10 @@ const NAV_GROUPS: { heading: string; items: NavItem[] }[] = [
     ],
   },
   {
-    heading: "Memory",
+    heading: "Context",
     items: [
-      { href: "/memories", label: "All Memories", icon: Brain, badgeKey: "memories" },
+      { href: "/chunks", label: "Chunks", icon: Stack, badgeKey: "chunks" },
       { href: "/collections", label: "Projects", icon: FolderSimple },
-      { href: "/triage", label: "Needs Review", icon: WarningCircle, badgeKey: "triage" },
     ],
   },
   {
@@ -103,7 +101,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const isAuthed = Boolean(user);
 
   const { data: profile } = useProfile(isAuthed && !isAuthRoute);
-  const { data: memories = [] } = useMemories({}, isAuthed && !isAuthRoute);
+  const { data: chunks = [] } = useProjectChunks({}, isAuthed && !isAuthRoute);
   const { data: projects = [] } = useProjects(isAuthed && !isAuthRoute);
 
   const {
@@ -172,7 +170,6 @@ export function AppShell({ children }: { children: ReactNode }) {
   const primaryWorkspace = profile?.memberships?.[0]?.workspace;
   const workspaceName = primaryWorkspace?.name ?? `${user.name}'s Workspace`;
   const workspacePlan = primaryWorkspace?.plan ?? "free";
-  const triageCount = memories.filter((m) => m.status === "REVIEW").length;
   const activeProject =
     activeProjectId === "all"
       ? { name: "All Projects" }
@@ -222,9 +219,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           <>
             <button
               type="button"
-              onClick={() => setCreateMemoryOpen(true)}
-              aria-label="New memory"
-              title="New memory (C)"
+              onClick={() => router.push("/chunks")}
+              aria-label="Open chunks"
+              title="Open chunks"
               className="flex h-8 w-8 items-center justify-center rounded-[6px] bg-[var(--brand-fill)] text-white hover:bg-[var(--brand-fill-hover)] cursor-pointer"
             >
               <Plus size={15} weight="bold" aria-hidden="true" />
@@ -245,10 +242,10 @@ export function AppShell({ children }: { children: ReactNode }) {
               type="button"
               size="sm"
               className="flex-1 justify-start"
-              onClick={() => setCreateMemoryOpen(true)}
+              onClick={() => router.push("/chunks")}
             >
               <Plus size={14} weight="bold" aria-hidden="true" />
-              New Memory
+              New Chunk
             </Button>
             <Button
               type="button"
@@ -276,12 +273,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               const Icon = item.icon;
               const isActive =
                 item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
-              const badgeCount =
-                item.badgeKey === "memories"
-                  ? memories.length
-                  : item.badgeKey === "triage"
-                    ? triageCount
-                    : 0;
+              const badgeCount = item.badgeKey === "chunks" ? chunks.length : 0;
 
               return (
                 <Link
@@ -313,14 +305,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                     <>
                       <span className="flex-1 truncate">{item.label}</span>
                       {badgeCount > 0 && (
-                        <span
-                          className={cn(
-                            "rounded-[4px] px-1.5 py-0.5 font-mono text-[10.5px] leading-none tabular-nums",
-                            item.badgeKey === "triage"
-                              ? "bg-[var(--status-warning-soft)] text-[var(--status-warning-text)]"
-                              : "bg-[var(--surface-2)] text-[var(--text-tertiary)]",
-                          )}
-                        >
+                        <span className="rounded-[4px] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10.5px] leading-none tabular-nums text-[var(--text-tertiary)]">
                           {badgeCount}
                         </span>
                       )}
@@ -352,11 +337,11 @@ export function AppShell({ children }: { children: ReactNode }) {
                 {workspacePlan} Plan
               </span>
               <span className="font-mono tabular-nums text-[var(--text-tertiary)]">
-                {memories.length}
+                {chunks.length}
               </span>
             </div>
             <p className="text-[11px] text-[var(--text-tertiary)] tabular-nums">
-              {memories.length} {memories.length === 1 ? "memory" : "memories"} · {projects.length}{" "}
+              {chunks.length} {chunks.length === 1 ? "chunk" : "chunks"} · {projects.length}{" "}
               {projects.length === 1 ? "project" : "projects"}
             </p>
           </div>
@@ -434,7 +419,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                     >
                       <span className="flex-1 truncate">{p.name}</span>
                       <span className="font-mono text-[10.5px] text-[var(--text-tertiary)]">
-                        {p._count?.memories ?? 0}
+                        {p._count?.chunks ?? 0}
                       </span>
                     </DropdownMenuItem>
                   ))}
@@ -451,7 +436,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             >
               <span className="flex items-center gap-2">
                 <MagnifyingGlass size={13} aria-hidden="true" />
-                Search memories...
+                Search chunks...
               </span>
               <kbd className="kbd-cap">⌘K</kbd>
             </button>

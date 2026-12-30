@@ -67,7 +67,7 @@ export default function CollectionsPage() {
             Projects
           </h1>
           <p className="mt-0.5 text-[13px] text-[var(--text-secondary)]">
-            Organize your memories into separate collections stored in PostgreSQL.
+            Organize your chunks and subheadings into scoped projects stored in PostgreSQL.
           </p>
         </div>
         <Button size="sm" onClick={() => setDialogOpen(true)}>
@@ -84,7 +84,7 @@ export default function CollectionsPage() {
         <EmptyState
           icon={<FolderSimple size={22} />}
           title="No projects yet"
-          description="Create a project to group related memories and chunks."
+          description="Create a project to hold your chunks and descriptive subheadings."
           action={
             <Button size="sm" onClick={() => setDialogOpen(true)}>
               <Plus size={14} weight="bold" />
@@ -128,7 +128,7 @@ export default function CollectionsPage() {
 
               <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--surface-sidebar)]/50 px-5 py-3">
                 <span className="font-mono text-[11.5px] tabular-nums text-[var(--text-secondary)]">
-                  {p._count?.memories ?? 0} memories
+                  {p._count?.chunks ?? 0} {(p._count?.chunks ?? 0) === 1 ? "chunk" : "chunks"}
                 </span>
                 <div className="flex items-center gap-3">
                   {projects.length > 1 && (
@@ -148,7 +148,7 @@ export default function CollectionsPage() {
                     type="button"
                     onClick={() => {
                       setActiveProjectId(p.id);
-                      router.push("/memories");
+                      router.push("/chunks");
                     }}
                     className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--brand-text)] hover:underline cursor-pointer"
                   >
@@ -166,7 +166,7 @@ export default function CollectionsPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Create Project</DialogTitle>
-            <DialogDescription>Add a new collection to organize memories.</DialogDescription>
+            <DialogDescription>Add a new project to organize chunks and subheadings.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCreate} className="space-y-4 p-5">
             <div className="space-y-1.5">
